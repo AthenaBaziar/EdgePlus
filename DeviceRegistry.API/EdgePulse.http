@@ -1,0 +1,6 @@
+@EdgePulse_HostAddress = http://localhost:5259
+
+GET {{EdgePulse_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

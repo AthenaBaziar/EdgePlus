@@ -1,0 +1,218 @@
+# EdgePulse — IIoT Device Management Platform
+
+A cloud-native IIoT platform built with **DDD**, **CQRS**, **MediatR**, **gRPC**, and **message brokers** for learning and interview preparation.
+
+---
+
+## Architecture
+
+### Dependency Direction
+```
+SharedKernel
+     ↑
+Domain          → references SharedKernel only
+     ↑
+Application     → references Domain + SharedKernel
+     ↑
+Infrastructure  → references Application + Domain
+     ↑
+API             → references Application + Infrastructure
+```
+
+### Solution Structure
+```
+EdgePulse/
+├── src/
+│   ├── Shared/
+│   │   └── EdgePulse.SharedKernel        ← Base classes for DDD
+│   └── Services/
+│       └── DeviceRegistry/
+│           ├── DeviceRegistry.Domain         ← Aggregates, VOs, Events
+│           ├── DeviceRegistry.Application    ← CQRS, MediatR, Validation
+│           ├── DeviceRegistry.Infrastructure ← EF Core, Repositories
+│           └── DeviceRegistry.API            ← REST + gRPC endpoints
+├── tests/
+│   ├── DeviceRegistry.UnitTests/
+│   └── DeviceRegistry.IntegrationTests/
+└── infra/
+    ├── docker-compose.yml
+    └── k8s/
+```
+
+---
+
+## What's Built
+
+### EdgePulse.SharedKernel
+| Class | Purpose |
+|-------|---------|
+| `Entity<TId>` | Base for domain entities — equality by Id |
+| `ValueObject` | Base for value objects — equality by value |
+| `AggregateRoot<TId>` | Extends Entity — holds and raises domain events |
+| `DomainEvent` | Base for all domain events — Id + OccurredOn |
+
+### DeviceRegistry.Domain
+| Class | Purpose |
+|-------|---------|
+| `Device` | Aggregate Root — entry point for all device operations |
+| `DeviceId` | Value Object — wraps Guid, validates not empty |
+| `Location` | Value Object — Latitude, Longitude, Zone with validation |
+| `FirmwareVersion` | Value Object — Major.Minor.Patch with ToString() |
+| `DeviceStatus` | Enum — Pending, Active, Suspended, Decommissioned |
+| `DeviceRegisteredEvent` | Domain Event — raised when device is created |
+| `DeviceDomainException` | Custom exception for domain rule violations |
+
+### DeviceRegistry.Application
+| Class | Purpose |
+|-------|---------|
+| `IDeviceRepository` | Repository contract — Application owns the interface |
+| `RegisterDeviceCommand` | Immutable record — carries registration data |
+| `RegisterDeviceCommandHandler` | Creates Device aggregate, saves via repository |
+| `RegisterDeviceCommandValidator` | FluentValidation rules for the command |
+| `ValidationBehavior<T>` | MediatR pipeline — validates before every handler |
+
+### DeviceRegistry.Infrastructure
+| Class | Purpose |
+|-------|---------|
+| `AppDbContext` | EF Core DbContext — ignores DomainEvent |
+| `AppDbContextFactory` | Design-time factory for migrations |
+| `DeviceConfiguration` | EF Core mapping — owned entities, HasConversion for DeviceId |
+| `DeviceRepository` | Implements IDeviceRepository using EF Core |
+
+### DeviceRegistry.API
+| Class | Purpose |
+|-------|---------|
+| `DeviceController` | POST /api/devices — registers a device, returns 201 + Guid |
+| `Program.cs` | Registers MediatR, FluentValidation, DbContext, Repository, Swagger |
+
+---
+
+## Key Design Decisions
+
+### Why private setters on Device properties?
+State changes only go through methods on the Aggregate Root.
+This ensures domain invariants are always enforced.
+
+### Why IDeviceRepository lives in Application, not Infrastructure?
+Dependency Inversion Principle — Application defines the contract,
+Infrastructure provides the implementation. Swapping SQL Server for
+MongoDB only requires changing Infrastructure.
+
+### Why ValidationBehavior as MediatR pipeline?
+Cross-cutting concern — every command is validated automatically
+without touching the handler. Handlers assume valid input.
+
+### Why DeviceId as Value Object instead of plain Guid?
+Prevents invalid states at compile time. You can never accidentally
+pass an empty Guid as a DeviceId — the constructor throws immediately.
+
+### Why CreatedAt and Status are set inside Device.Create()?
+The aggregate owns its own invariants. Status is always Pending on
+creation. CreatedAt is always UtcNow. Callers cannot override these.
+
+### Why HasConversion for DeviceId in EF Core?
+EF Core doesn't know what DeviceId is. HasConversion teaches it:
+extract the Guid when saving, wrap it back in DeviceId when reading.
+
+### Why OwnsOne for Location and FirmwareVersion?
+Value Objects have no own table. Their columns live inside the
+Devices table. This keeps the DB simple while the domain stays rich.
+
+---
+
+## DDD Concepts Used
+
+| Concept | Where |
+|---------|-------|
+| Aggregate Root | `Device` |
+| Value Object | `DeviceId`, `Location`, `FirmwareVersion` |
+| Domain Event | `DeviceRegisteredEvent` |
+| Factory Method | `Device.Create()`, `DeviceId.CreateNew()` |
+| Domain Exception | `DeviceDomainException` |
+| Repository Pattern | `IDeviceRepository` + `DeviceRepository` |
+
+---
+
+## CQRS Pattern
+```
+Command → CommandHandler → Domain → Repository → DB
+Query   → QueryHandler  → ReadModel (Dapper) → DB
+```
+Write side uses Domain aggregates.
+Read side uses lightweight DTOs — no domain objects.
+
+---
+
+## MediatR Pipeline
+```
+Request
+   ↓
+ValidationBehavior   ← FluentValidation runs here
+   ↓
+LoggingBehavior      ← (coming soon)
+   ↓
+Handler              ← actual business logic
+   ↓
+Response
+```
+
+---
+
+## API Endpoints
+
+### POST /api/devices
+Registers a new device.
+
+**Request:**
+```json
+{
+  "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "name": "Sensor-001",
+  "latitude": 35.6892,
+  "longitude": 51.3890,
+  "zone": "Zone-A",
+  "firmwareVersion": "1.0.0"
+}
+```
+
+**Response:** `201 Created`
+```json
+"7f312070-9b06-4b91-b9c3-863a778baaff"
+```
+
+---
+
+## What's Coming Next
+
+| Phase | Feature | Concepts |
+|-------|---------|---------|
+| 2 | GET /api/devices/{id} | CQRS Read side, Queries |
+| 3 | gRPC endpoint on DeviceRegistry | gRPC unary, Protobuf |
+| 4 | Telemetry.Ingestor service | gRPC client streaming |
+| 5 | Kafka integration | Event-driven, message broker |
+| 6 | AlertEngine | RabbitMQ, domain rules |
+| 7 | CommandCenter + Saga | Distributed transactions |
+| 8 | Docker Compose | Container orchestration |
+| 9 | Kubernetes + Azure CI/CD | Cloud-native deployment |
+
+---
+
+## Known Gaps (To Fix)
+- Domain events are raised but not dispatched after SaveChangesAsync
+- No LoggingBehavior in MediatR pipeline
+- No unit tests yet
+- No GET endpoint for reading devices
+
+---
+
+## Tech Stack
+- **.NET 8** — C#
+- **MediatR** — CQRS + pipeline behaviors
+- **FluentValidation** — input validation
+- **Entity Framework Core** — ORM
+- **SQL Server** — database
+- **Swagger** — API documentation
+- **gRPC** — inter-service communication (coming)
+- **Kafka** — high-throughput telemetry (coming)
+- **RabbitMQ** — command & alert routing (coming)
+- **Docker + Kubernetes** — deployment (coming)
